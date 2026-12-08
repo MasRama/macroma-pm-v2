@@ -1,15 +1,8 @@
+# One grouped pull request a month for minor and patch versions; major
+# upgrades are done by hand. Security fixes arrive as one grouped pull
+# request whenever an advisory affects a dependency.
 version: 2
 updates:
-  - package-ecosystem: github-actions
-    directory: /
-    schedule:
-      interval: monthly
-    commit-message:
-      prefix: chore
-      include: scope
-    groups:
-      actions:
-        patterns: ["*"]
   - package-ecosystem: npm
     directory: /
     schedule:
@@ -18,12 +11,25 @@ updates:
       prefix: chore
       include: scope
     ignore:
-      # Types must match the Node version the application runs on (22).
-      - dependency-name: "@types/node"
-        update-types: ["version-update:semver-major"]
-      # A new TypeScript major waits for vue-tsc and ts-node to support it.
-      - dependency-name: typescript
+      - dependency-name: "*"
         update-types: ["version-update:semver-major"]
     groups:
       npm:
+        applies-to: version-updates
+        patterns: ["*"]
+      npm-security:
+        applies-to: security-updates
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: chore
+      include: scope
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      actions:
         patterns: ["*"]
