@@ -139,7 +139,7 @@ while (!fs.existsSync(sentinel)) {
   }
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
 }
-Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
 database.exec('COMMIT');
 const startedAt = Date.now();
 const result = migrate();
@@ -221,7 +221,7 @@ async function waitForReady(child: ChildProcess & { output: () => string }, port
     } catch {
       // The listener may not have bound yet.
     }
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((resolve) => setTimeout(resolve, 25));
   }
   throw new Error(`Application did not become ready:\n${child.output()}`);
 }
@@ -425,31 +425,35 @@ describe('canonical SQLite migration lifecycle', () => {
   it('runs pending migrations before HTTP listen and aborts on migration failure', { timeout: 60_000 }, async () => {
     const root = temporaryRoot();
     const databaseFile = path.join(root, 'database.sqlite3');
-    const port = await freePort();
-    const child = startApplication(databaseFile, port);
-    try {
-      await waitForReady(child, port);
-      const database = new Database(databaseFile);
-      try {
-        expect(database.prepare('SELECT COUNT(*) AS count FROM _nara_migrations').get()).toEqual({ count: migrationCount() });
-      } finally {
-        database.close();
-      }
-    } finally {
-      await stopApplication(child);
-    }
-
     const failingDatabaseFile = path.join(root, 'failing.sqlite3');
     const failingDatabase = new Database(failingDatabaseFile);
     failingDatabase.exec('CREATE TABLE users (id TEXT PRIMARY KEY);');
     failingDatabase.close();
-    const failingChild = startApplication(failingDatabaseFile, await freePort());
-    // Full-app ts-node boot under parallel-suite load can exceed the
-    // default exit wait; the property under test is the abort itself
-    // (non-zero exit naming the cause), not boot speed.
-    const exitCode = await waitForExit(failingChild, 25_000);
-    expect(exitCode).not.toBe(0);
-    expect((failingChild as ChildProcess & { output?: () => string }).output?.()).toMatch(/not equivalent|failed/);
+
+    const [port, failingPort] = await Promise.all([freePort(), freePort()]);
+    const child = startApplication(databaseFile, port);
+    const failingChild = startApplication(failingDatabaseFile, failingPort);
+    try {
+      const [, exitCode] = await Promise.all([
+        (async () => {
+          await waitForReady(child, port);
+          const database = new Database(databaseFile);
+          try {
+            expect(database.prepare('SELECT COUNT(*) AS count FROM _nara_migrations').get()).toEqual({ count: migrationCount() });
+          } finally {
+            database.close();
+          }
+        })(),
+        // Full-app ts-node boot under parallel-suite load can exceed the
+        // default exit wait; the property under test is the abort itself
+        // (non-zero exit naming the cause), not boot speed.
+        waitForExit(failingChild, 25_000),
+      ]);
+      expect(exitCode).not.toBe(0);
+      expect((failingChild as ChildProcess & { output?: () => string }).output?.()).toMatch(/not equivalent|failed/);
+    } finally {
+      await Promise.all([stopApplication(child), stopApplication(failingChild)]);
+    }
   });
   it('serializes two migration processes against one persistent database', { timeout: 60_000 }, async () => {
     const root = temporaryRoot();
@@ -466,7 +470,7 @@ describe('canonical SQLite migration lifecycle', () => {
       expect(secondResult.code).toBe(0);
       expect(secondResult.output).toContain('MIGRATION_ATTEMPTING');
       const waitedMilliseconds = Number(secondResult.output.match(/MIGRATION_DURATION_MS:(\d+)/)?.[1]);
-      expect(waitedMilliseconds).toBeGreaterThanOrEqual(1_000);
+      expect(waitedMilliseconds).toBeGreaterThanOrEqual(250);
 
       const migrationResults = [firstResult, secondResult].map(({ output }) => {
         const payload = output.match(/MIGRATION_RESULT:(\{.*\})/);
@@ -587,29 +591,31 @@ describe('canonical SQLite migration lifecycle', () => {
       TS_NODE_PROJECT: path.resolve('tsconfig.json'),
     };
 
-    for (const operation of ['db:backup', 'db:check']) {
-      let failure: { code?: number; stderr?: string } | undefined;
-      try {
-        await execFileAsync(
-          process.execPath,
-          [
-            '-r',
-            path.resolve('node_modules/ts-node/register'),
-            '-r',
-            path.resolve('node_modules/tsconfig-paths/register'),
-            command,
-            operation,
-          ],
-          { cwd: root, env: environment },
-        );
-      } catch (error) {
-        failure = error as { code?: number; stderr?: string };
-      }
+    await Promise.all(
+      ['db:backup', 'db:check'].map(async (operation) => {
+        let failure: { code?: number; stderr?: string } | undefined;
+        try {
+          await execFileAsync(
+            process.execPath,
+            [
+              '-r',
+              path.resolve('node_modules/ts-node/register'),
+              '-r',
+              path.resolve('node_modules/tsconfig-paths/register'),
+              command,
+              operation,
+            ],
+            { cwd: root, env: environment },
+          );
+        } catch (error) {
+          failure = error as { code?: number; stderr?: string };
+        }
 
-      expect(failure).toBeDefined();
-      expect(failure?.code).not.toBe(0);
-      expect(failure?.stderr).toMatch(/does not exist/);
-    }
+        expect(failure).toBeDefined();
+        expect(failure?.code).not.toBe(0);
+        expect(failure?.stderr).toMatch(/does not exist/);
+      }),
+    );
 
     expect(existsSync(missingDatabase)).toBe(false);
     expect(existsSync(path.join(root, 'database'))).toBe(false);

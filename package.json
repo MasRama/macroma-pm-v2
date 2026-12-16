@@ -10,7 +10,7 @@
   "packageManager": "npm@10.9.8",
   "scripts": {
     "dev": "vite",
-    "build": "node -r ts-node/register scripts/clean-build.ts && vite build && tsc && tsc-alias -p tsconfig.json && node -r ts-node/register scripts/copy-database-assets.ts",
+    "build": "node -r ts-node/register scripts/clean-build.ts && node scripts/build.mjs",
     "start": "node build/server.js",
     "migrate": "node -r ts-node/register -r tsconfig-paths/register scripts/database.ts migrate",
     "migrate:status": "node -r ts-node/register -r tsconfig-paths/register scripts/database.ts migrate:status",
@@ -21,9 +21,9 @@
     "db:backup": "node -r ts-node/register -r tsconfig-paths/register scripts/database.ts db:backup",
     "import:v1": "node -r ts-node/register -r tsconfig-paths/register scripts/import-v1.ts",
     "db:check": "node -r ts-node/register -r tsconfig-paths/register scripts/database.ts db:check",
-    "test": "vitest run --project '!heavy'",
-    "test:fast": "vitest run --project tooling --project pure --project app --project browser",
-    "test:integration": "vitest run --project integration-node --project integration-browser",
+    "test": "node scripts/run-tests.mjs",
+    "test:fast": "node scripts/run-tests.mjs --fast",
+    "test:integration": "vitest run --project node --project node-isolated --project browser --project browser-isolated src/cli/evolution/transition.test.ts src/cli/tests/diff.test.ts src/cli/tests/guard.test.ts tests/v3/frontend-build.test.ts tests/v3/vite-topology.test.ts src/features/users/tests/app/browser.test.ts",
     "test:heavy": "vitest run --project heavy",
     "test:production-serving": "vitest run --config vitest.integration.config.mjs tests/integration/production-serving.test.ts",
     "test:production-startup": "vitest run --config vitest.integration.config.mjs tests/integration/production-startup.test.ts",
@@ -43,9 +43,9 @@
     "nara": "ts-node -r tsconfig-paths/register src/cli/index.ts",
     "architecture:doctor": "ts-node -r tsconfig-paths/register src/cli/index.ts doctor",
     "architecture:doctor:build": "node build/src/cli/index.js doctor",
-    "check:fast": "npm run check:frontend && npm run test:fast && npm run build && npm run architecture:doctor:build",
+    "check:fast": "node scripts/run-parallel.mjs lint check:frontend test:fast && npm run build && npm run architecture:doctor:build",
     "verify": "npm run check:fast",
-    "check": "npm run lint && npm run check:frontend && npm test && npm run architecture:doctor"
+    "check": "node scripts/run-parallel.mjs lint check:frontend test architecture:doctor"
   },
   "author": "MasRama",
   "dependencies": {

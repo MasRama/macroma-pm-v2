@@ -195,6 +195,13 @@ async function settle(): Promise<void> {
   }
 }
 
+/** Settles until `done()` holds: a live event takes a few stream reads to arrive, more on a busy machine. */
+async function settleUntil(done: () => boolean, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  await settle();
+  while (!done() && Date.now() < deadline) await settle();
+}
+
 beforeEach(async () => {
   seed();
   container = document.createElement('div');
@@ -228,7 +235,7 @@ describe('live updates in the open tab', () => {
 
     const phone = await asDevice('', '/api/auth/login', 'POST', { email: account.email, password: PASSWORD });
     expect((await asDevice(phone.cookie, '/api/auth/sessions/revoke-others', 'POST')).status).toBe(200);
-    await settle();
+    await settleUntil(() => router.currentRoute.value.name === 'login');
 
     expect(router.currentRoute.value.name).toBe('login');
     expect(router.currentRoute.value.query).toMatchObject({ redirect: '/security', reason: 'session-ended' });
@@ -279,7 +286,7 @@ describe('live updates in the open tab', () => {
 
     const role = getDatabase().prepare('SELECT id FROM roles WHERE slug = ?').get(slug) as { id: string };
     expect((await asDevice(admin.cookie, `/api/roles/${role.id}`, 'PUT', { revision: 1, permissions: [] })).status).toBe(200);
-    await settle();
+    await settleUntil(() => router.currentRoute.value.name === 'dashboard');
 
     expect(router.currentRoute.value.name).toBe('dashboard');
     expect(useAuthSession().can('activity.view')).toBe(false);
