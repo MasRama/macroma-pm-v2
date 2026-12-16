@@ -1,85 +1,121 @@
 import { defineConfig } from 'vitest/config';
+import { BaseSequencer } from 'vitest/node';
 import vue from '@vitejs/plugin-vue';
+import { globSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const r = (p) => path.resolve(fileURLToPath(new URL('.', import.meta.url)), p);
 
+// A git hook (pre-push runs `npm run verify`) exports GIT_DIR, GIT_INDEX_FILE and
+// friends. Tests that build throwaway repositories in a temp directory would
+// otherwise run git against the repository being pushed. Workers inherit this.
+for (const name of Object.keys(process.env)) {
+  if (/^GIT_(?:DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|COMMON_DIR|PREFIX|NAMESPACE|QUARANTINE_PATH)$/.test(name)) {
+    delete process.env[name];
+  }
+}
+
+/**
+ * Small files like `frontend-build.test.ts` (1.2 KB) and `vite-topology.test.ts`
+ * (3.7 KB) are among the longest-running tests; sorting by file size pushes them
+ * to the very tail. Pinning known slow files to the front of their own project
+ * eliminates tail stalls without crossing project boundaries.
+ */
+const SLOW_FIRST = [
+  'tests/v3/frontend-build.test.ts',
+  'src/cli/tests/diff.test.ts',
+  'src/cli/tests/guard.test.ts',
+  'src/cli/evolution/transition.test.ts',
+  'src/cli/tests/add-users-assembly.test.ts',
+  'src/cli/tests/context.test.ts',
+  'tests/v3/official-features.test.ts',
+  'tests/v3/vite-topology.test.ts',
+  'src/cli/tests/add-activity-assembly.test.ts',
+  'tests/v3/frontend.test.ts',
+  'src/features/users/tests/app/browser.test.ts',
+  'src/app/tests/live-browser.test.ts',
+];
+
+class SlowFirstSequencer extends BaseSequencer {
+  async sort(files) {
+    const ordered = await super.sort(files);
+    const rank = (spec) => {
+      const rel = path.relative(process.cwd(), spec.moduleId).split(path.sep).join('/');
+      const idx = SLOW_FIRST.indexOf(rel);
+      return idx === -1 ? SLOW_FIRST.length : idx;
+    };
+    return ordered.sort((a, b) => {
+      if (a.project.name !== b.project.name) return 0;
+      return rank(a) - rank(b);
+    });
+  }
+}
+
+const BROWSER_TESTS = [
+  'tests/v3/frontend.test.ts',
+  'src/app/router.test.ts',
+  'src/app/tests/live-browser.test.ts',
+  'src/features/auth/tests/app/browser.test.ts',
+  'src/features/auth/tests/client.test.ts',
+  'src/features/auth/tests/app/rbac-browser.test.ts',
+  'src/features/activity/tests/browser.test.ts',
+  'src/features/users/tests/app/browser.test.ts',
+  // Components and screens rendered in a DOM: <name>.browser.test.ts.
+  'src/**/*.browser.test.ts',
+];
+
+const INTEGRATION_NODE_TESTS = [
+  'src/cli/evolution/transition.test.ts',
+  'src/cli/tests/diff.test.ts',
+  'src/cli/tests/guard.test.ts',
+  'tests/v3/frontend-build.test.ts',
+  'tests/v3/vite-topology.test.ts',
+];
+
+const INTEGRATION_BROWSER_TESTS = [
+  'src/features/users/tests/app/browser.test.ts',
+];
+
+const HEAVY_TESTS = [
+  'tests/v3/bootstrap-admin.test.ts',
+  'tests/v3/database-lifecycle.test.ts',
+  'src/cli/evolution/transition-executable.test.ts',
+];
+
+const fastOnly = process.env.NARA_TEST_FAST === '1';
+
+// A file that replaces or reloads modules (vi.mock, vi.resetModules) needs its
+// own module registry, so it cannot share a worker (`isolate: false`) with
+// files that import the real module. Those files run in the *-isolated
+// projects; everything else shares.
+const MOCKS_MODULES = globSync(['src/**/*.test.ts', 'tests/v3/**/*.test.ts'], { cwd: r('.') })
+  .map((file) => file.split(path.sep).join('/'))
+  .filter((file) => /\bvi\.(?:mock|doMock|resetModules)\(/.test(readFileSync(r(file), 'utf8')))
+  .sort();
+const isBrowserTest = (file) => BROWSER_TESTS.includes(file) || file.endsWith('.browser.test.ts');
+const NODE_MOCKS = MOCKS_MODULES.filter((file) => !isBrowserTest(file) && !HEAVY_TESTS.includes(file));
+const BROWSER_MOCKS = MOCKS_MODULES.filter(isBrowserTest);
+
 export default defineConfig({
   plugins: [vue()],
   test: {
     globals: true,
-    // Vitest defaults to one worker per core less one, which pins a laptop at
-    // 100% for the whole run. A third of the cores finishes almost as fast and
-    // spends less CPU in total; CI runners keep the default. `--maxWorkers`
-    // still overrides this.
-    maxWorkers: process.env.CI ? undefined : Math.max(2, Math.floor(os.availableParallelism() / 3)),
+    // Keep default worker count CPU-friendly on laptops; CI keeps Vitest's default.
+    maxWorkers: process.env.CI ? undefined : Math.max(2, Math.floor(os.availableParallelism() / 2)),
+    sequence: {
+      sequencer: SlowFirstSequencer,
+    },
     projects: [
       {
         extends: true,
         test: {
-          name: 'tooling',
+          name: 'node',
           environment: 'node',
-          include: ['src/cli/**/*.test.ts'],
-          exclude: [
-            'src/cli/evolution/transition-executable.test.ts',
-            'src/cli/evolution/transition.test.ts',
-            'src/cli/tests/diff.test.ts',
-            'src/cli/tests/guard.test.ts',
-          ],
-        },
-      },
-      {
-        extends: true,
-        test: {
-          name: 'pure',
-          environment: 'node',
-          include: [
-            'tests/v3/cli-failure-paths.test.ts',
-            'tests/v3/config.test.ts',
-            'tests/v3/errors.test.ts',
-            'tests/v3/official-features.test.ts',
-            'tests/v3/removed-stack.test.ts',
-            'src/features/auth/tests/migrations.test.ts',
-            'src/features/health/tests/health.test.ts',
-            'src/features/users/tests/host.test.ts',
-          ],
-        },
-      },
-      {
-        extends: true,
-        test: {
-          name: 'app',
-          environment: 'node',
+          isolate: false,
           setupFiles: ['tests/v3/setup.ts'],
-          include: [
-            'tests/v3/**/*.test.ts',
-            'src/app/**/*.test.ts',
-            'src/features/**/*.test.ts',
-            'src/shared/**/*.test.ts',
-          ],
-          exclude: [
-            'tests/v3/bootstrap-admin.test.ts',
-            'tests/v3/cli-failure-paths.test.ts',
-            'tests/v3/config.test.ts',
-            'tests/v3/database-lifecycle.test.ts',
-            'tests/v3/errors.test.ts',
-            'tests/v3/frontend-build.test.ts',
-            'tests/v3/frontend.test.ts',
-            'tests/v3/official-features.test.ts',
-            'tests/v3/removed-stack.test.ts',
-            'tests/v3/vite-topology.test.ts',
-            'src/app/router.test.ts',
-            'src/app/tests/live-browser.test.ts',
-            'src/features/activity/tests/browser.test.ts',
-            'src/features/auth/tests/app/browser.test.ts',
-            'src/features/auth/tests/client.test.ts',
-            'src/features/auth/tests/migrations.test.ts',
-            'src/features/auth/tests/app/rbac-browser.test.ts',
-            'src/features/health/tests/health.test.ts',
-            'src/features/users/tests/app/browser.test.ts',
-            'src/features/users/tests/host.test.ts',
-          ],
+          include: ['src/**/*.test.ts', 'tests/v3/**/*.test.ts'],
+          exclude: [...BROWSER_TESTS, ...HEAVY_TESTS, ...NODE_MOCKS, ...(fastOnly ? INTEGRATION_NODE_TESTS : [])],
         },
       },
       {
@@ -87,39 +123,30 @@ export default defineConfig({
         test: {
           name: 'browser',
           environment: 'jsdom',
+          isolate: false,
           setupFiles: ['tests/v3/setup.ts'],
-          include: [
-            'tests/v3/frontend.test.ts',
-            'src/app/router.test.ts',
-            'src/app/tests/live-browser.test.ts',
-            'src/features/auth/tests/app/browser.test.ts',
-            'src/features/auth/tests/client.test.ts',
-            'src/features/auth/tests/app/rbac-browser.test.ts',
-            'src/features/activity/tests/browser.test.ts',
-          ],
+          include: BROWSER_TESTS,
+          exclude: [...BROWSER_MOCKS, ...(fastOnly ? INTEGRATION_BROWSER_TESTS : [])],
         },
       },
       {
         extends: true,
         test: {
-          name: 'integration-node',
+          name: 'node-isolated',
           environment: 'node',
-          include: [
-            'src/cli/evolution/transition.test.ts',
-            'src/cli/tests/diff.test.ts',
-            'src/cli/tests/guard.test.ts',
-            'tests/v3/frontend-build.test.ts',
-            'tests/v3/vite-topology.test.ts',
-          ],
+          setupFiles: ['tests/v3/setup.ts'],
+          include: NODE_MOCKS,
+          exclude: fastOnly ? INTEGRATION_NODE_TESTS : [],
         },
       },
       {
         extends: true,
         test: {
-          name: 'integration-browser',
+          name: 'browser-isolated',
           environment: 'jsdom',
           setupFiles: ['tests/v3/setup.ts'],
-          include: ['src/features/users/tests/app/browser.test.ts'],
+          include: BROWSER_MOCKS,
+          exclude: fastOnly ? INTEGRATION_BROWSER_TESTS : [],
         },
       },
       {
@@ -127,12 +154,7 @@ export default defineConfig({
         test: {
           name: 'heavy',
           environment: 'node',
-          setupFiles: ['tests/v3/setup.ts'],
-          include: [
-            'tests/v3/bootstrap-admin.test.ts',
-            'tests/v3/database-lifecycle.test.ts',
-            'src/cli/evolution/transition-executable.test.ts',
-          ],
+          include: HEAVY_TESTS,
         },
       },
     ],
