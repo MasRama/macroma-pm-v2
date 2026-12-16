@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.1](https://github.com/MasRama/macroma-pm-v2/compare/v2.1.0...v2.1.1) (2026-12-16)
+
+
+### Performance Improvements
+
+* take Nara 3.5.1's faster build, test and check gates ([#52](https://github.com/MasRama/macroma-pm-v2/issues/52)) ([a1203fb](https://github.com/MasRama/macroma-pm-v2/commit/a1203fb3c77192defb6b6b39dfc571ee225b798f))
+
 ## [2.1.0](https://github.com/MasRama/macroma-pm-v2/compare/v2.0.1...v2.1.0) (2026-11-19)
 
 
